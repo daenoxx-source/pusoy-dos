@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pusoy Dos</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&display=swap">
+<style>
+:root{--gold:#d8b76a;--ivory:#fbf6e9}
+body{margin:0;min-height:100vh;background:#06241a radial-gradient(ellipse at 50% 30%,#17694a,#06241a 75%);color:var(--ivory);font:16px system-ui,sans-serif;text-align:center}
+main{box-sizing:border-box;max-width:720px;margin:12px auto;padding:20px 12px;border:1px solid var(--gold);outline:1px solid #d8b76a55;outline-offset:5px;border-radius:24px;width:calc(100% - 24px)}
+h1,h2,h3{font-family:'Playfair Display',Georgia,serif;color:var(--gold);margin:14px}
+h1{font-size:2.8rem}
+button,input{font:inherit;padding:11px 20px;margin:5px;border-radius:999px;border:1px solid var(--gold)}
+input{background:#0005;color:var(--ivory);text-align:center}
+button{background:linear-gradient(#f3dc9a,#c49a45);color:#241a05;font-weight:700;cursor:pointer}
+button:disabled{opacity:.35;cursor:default}
+:focus-visible{outline:3px solid #fff}
+.c{display:inline-block;box-sizing:border-box;width:46px;height:66px;line-height:62px;padding:0;margin:3px;border-radius:7px;border:2px solid var(--gold);background:linear-gradient(145deg,#fff,#efe5ca);color:#14110f;font:700 1.15rem/62px 'Playfair Display',Georgia,serif;box-shadow:0 4px 8px #0007;vertical-align:middle}
+.r{color:#a80f2b}
+button.c{transition:transform .15s}
+button.c.on{transform:translateY(-12px);box-shadow:0 10px 16px #000a,0 0 0 3px #fff3b0}
+.p{max-width:340px;margin:4px auto;padding:7px;border-bottom:1px solid #d8b76a33}
+.turn{background:#d8b76a2e;border:1px solid var(--gold);border-radius:999px}
+.fan{height:110px;display:flex;justify-content:center;align-items:flex-end}
+.fan .c{margin:0 -8px;transform-origin:50% 140%;transform:rotate(var(--a))}
+.av{display:inline-block;width:30px;height:30px;line-height:30px;border-radius:50%;background:#06241a;border:2px solid var(--gold);margin-right:8px}
+.back{display:inline-block;width:9px;height:22px;margin-left:-3px;border:1px solid var(--gold);border-radius:3px;background:repeating-linear-gradient(45deg,#7d1128 0 3px,#a8233d 3px 6px);vertical-align:middle}
+.crown{width:110px;display:block;margin:auto}
+</style>
+</head>
+<body>
+<main id="app">Loading…</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const R=['3','4','5','6','7','8','9','10','J','Q','K','A','2'],S=['♣','♠','♥','♦'];
+const app=document.getElementById('app');
+let peer,isHost=false,hostConn,myName='',code='',view=null,sel=new Set(),G=null,seats=[];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const face=c=>R[c>>2]+S[c&3];
+const card=c=>`<span class="c ${(c&3)>1?'r':''}">${face(c)}</span>`;
+
+/* ---------- rules ---------- */
+function rate(cards){
+  const a=[...cards].sort((x,y)=>x-y),n=a.length,r=a.map(c=>c>>2),top=a[n-1];
+  const same=r.every(v=>v===r[0]);
+  if(n<4) return same?{n,v:top}:null;
+  if(n!==5) return null;
+  const flush=a.every(c=>(c&3)===(a[0]&3));
+  const straight=r.every((v,i)=>v===r[0]+i);
+  const count={};r.forEach(v=>count[v]=(count[v]||0)+1);
+  const most=Object.keys(count).find(k=>count[k]>2);
+  const two=Object.keys(count).length===2;
+  let cat=0,key=top;
+  if(straight&&flush)cat=5;
+  else if(two&&count[most]===4){cat=4;key=+most}
+  else if(two){cat=3;key=+most}
+  else if(flush)cat=2;
+  else if(straight)cat=1;
+  return cat?{n,v:cat*100+key}:null;
+}
+function check(seat,cards){
+  const p=rate(cards);
+  if(!p) return 'That is not a valid combination.';
+  if(G.first&&!cards.includes(G.low)) return 'The first play must include '+face(G.low)+'.';
+  if(G.table&&(p.n!==G.table.n||p.v<=G.table.v)) return 'Play a higher hand with the same number of cards.';
+}
+function combos(hand,n,start=0,pick=[],out=[]){
+  if(pick.length===n){out.push(pick);return out}
+  for(let i=start;i<hand.length;i++)combos(hand,n,i+1,[...pick,hand[i]],out);
+  return out;
+}
+
+/* ---------- host: deals and referees ---------- */
+function random(n){ // unbiased, uses the browser's secure random numbers
+  const max=Math.floor(2**32/n)*n,x=new Uint32Array(1);
+  do crypto.getRandomValues(x);while(x[0]>=max);
+  return x[0]%n;
+}
+function deal(){
+  while(seats.length<4)seats.push({name:'Bot '+seats.length,bot:true});
+  const d=[...Array(52).keys()];
+  for(let i=51;i>0;i--){const j=random(i+1);[d[i],d[j]]=[d[j],d[i]]}
+  const hands=[0,1,2,3].map(i=>d.slice(i*13,i*13+13).sort((a,b)=>a-b));
+  G={hands,turn:hands.findIndex(h=>h.includes(0)),low:0,first:true,table:null,owner:null,passed:[],winner:null,log:'New game. The 3♣ holder starts.'};
+  update();
+}
+function nextTurn(){
+  do G.turn=(G.turn+1)%4;while(G.passed.includes(G.turn));
+  if(G.turn===G.owner){G.table=null;G.passed=[]}
+}
+function act(seat,cards){
+  if(!G||G.winner!==null||seat!==G.turn) return;
+  const name=seats[seat].name,hand=G.hands[seat];
+  if(!cards.length){
+    if(!G.table) return;
+    G.passed.push(seat);G.log=name+' passed.';nextTurn();
+  }else{
+    if(new Set(cards).size!==cards.length||!cards.every(c=>hand.includes(c))||check(seat,cards)) return;
+    G.hands[seat]=hand.filter(c=>!cards.includes(c));
+    G.table={...rate(cards),cards:[...cards].sort((a,b)=>a-b)};
+    G.owner=seat;G.first=false;G.log=name+' played.';
+    if(!G.hands[seat].length)G.winner=seat;else nextTurn();
+  }
+  update();
+}
+function botMove(){ // a bot only looks at its own hand and the table
+  const seat=G.turn,hand=G.hands[seat];
+  const sizes=G.table?[G.table.n]:[5,3,2,1];
+  for(const n of sizes){
+    const ok=combos(hand,n).filter(c=>!check(seat,c)).sort((a,b)=>rate(a).v-rate(b).v);
+    if(ok.length) return act(seat,ok[0]);
+  }
+  act(seat,[]);
+}
+let timer;
+function update(){
+  seats.forEach((s,i)=>{
+    if(s.bot) return;
+    const v={seat:i,code,names:seats.map(x=>x.name),game:G&&{
+      hand:G.hands[i],counts:G.hands.map(h=>h.length),turn:G.turn,table:G.table,
+      owner:G.owner,winner:G.winner,log:G.log,all:G.winner===null?null:G.hands}};
+    if(s.conn)s.conn.send(v);else{view=v;render()}
+  });
+  clearTimeout(timer);
+  if(G&&G.winner===null&&seats[G.turn].bot)timer=setTimeout(botMove,800);
+}
+
+/* ---------- connecting ---------- */
+function getName(){myName=document.getElementById('name').value.trim().slice(0,12)||'Player'}
+function fail(msg){alert(msg);location.reload()}
+function host(){
+  getName();isHost=true;
+  code=Array.from({length:5},()=>'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[random(31)]).join('');
+  app.textContent='Creating room…';
+  peer=new Peer('pusoydos-'+code);
+  peer.on('open',()=>{seats=[{name:myName}];update()});
+  peer.on('error',e=>fail('Connection problem: '+e.type));
+  peer.on('connection',conn=>{
+    let me=null;
+    conn.on('data',m=>{
+      if(!me&&m.join){
+        if(G||seats.length>=4){conn.send({full:true});return}
+        me={name:String(m.join).slice(0,12),conn};seats.push(me);update();
+      }else if(me&&Array.isArray(m.cards))act(seats.indexOf(me),m.cards);
+    });
+    conn.on('close',()=>{
+      if(!me) return;
+      if(G){me.bot=true;me.conn=null;me.name+=' (bot)'}else seats=seats.filter(s=>s!==me);
+      update();
+    });
+  });
+}
+function join(){
+  getName();
+  const room=document.getElementById('room').value.trim().toUpperCase();
+  if(!room) return alert('Type the room code.');
+  app.textContent='Joining…';
+  peer=new Peer();
+  peer.on('error',e=>fail(e.type==='peer-unavailable'?'Room not found.':'Connection problem: '+e.type));
+  peer.on('open',()=>{
+    hostConn=peer.connect('pusoydos-'+room,{reliable:true});
+    hostConn.on('open',()=>hostConn.send({join:myName}));
+    hostConn.on('data',v=>{if(v.full)fail('That room is full or already playing.');else{view=v;render()}});
+    hostConn.on('close',()=>fail('The host left the game.'));
+  });
+}
+
+/* ---------- screen ---------- */
+const fan=`<div class="fan" aria-hidden="true">${[48,49,50,51].map((c,i)=>`<span class="c ${(c&3)>1?'r':''}" style="--a:${i*16-24}deg">${face(c)}</span>`).join('')}</div>`;
+const crown='<svg class="crown" viewBox="0 0 100 60" aria-hidden="true"><path d="M8 50 4 12l26 18L50 4l20 26 26-18-4 38Z" fill="#d8b76a"/><rect x="8" y="52" width="84" height="7" fill="#f3dc9a"/></svg>';
+const avatar=(n,i)=>`<span class="av" aria-hidden="true">${/^Bot |\(bot\)$/.test(n)?'🤖':['♣','♠','♥','♦'][i]}</span>`;
+let lastHand='';
+function send(cards){isHost?act(0,cards):hostConn.send({cards})}
+function toggle(c){sel.has(c)?sel.delete(c):sel.add(c);render()}
+function render(){
+  const {game:g,names,seat,code}=view;
+  if(!g){
+    app.innerHTML=`${fan}<h1>Room ${code}</h1><p>Share this code with your friends.</p>${names.map(n=>`<div>${esc(n)}</div>`).join('')}
+    ${isHost?'<button onclick="deal()">Start (bots fill empty seats)</button>':'<p>Waiting for the host to start…</p>'}`;
+    return;
+  }
+  if(g.hand.join()!==lastHand){sel.clear();lastHand=g.hand.join()}
+  const over=g.winner!==null,mine=g.turn===seat&&!over;
+  app.innerHTML=`<p>Room ${code}</p>
+  ${names.map((n,i)=>`<div class="p ${i===g.turn&&!over?'turn':''}">${avatar(n,i)}${esc(n)}${i===seat?' (you)':''}: ${g.counts[i]} cards &nbsp;${'<i class="back"></i>'.repeat(g.counts[i])}</div>`).join('')}
+  <p>${esc(g.log)}</p>
+  <div>${g.table?esc(names[g.owner])+'’s play:<br>'+g.table.cards.map(card).join(''):'The table is clear.'}</div>
+  ${over?`${crown}<h2>${esc(names[g.winner])} wins!</h2>${g.all.map((h,i)=>`<p>${esc(names[i])}<br>${h.map(card).join('')||'No cards left'}</p>`).join('')}
+    ${isHost?'<button onclick="deal()">Play again</button>':'<p>Waiting for the host…</p>'}`
+  :`<h3>${mine?'Your turn':'Waiting for '+esc(names[g.turn])}</h3>
+    <div>${g.hand.map(c=>`<button class="c ${(c&3)>1?'r':''} ${sel.has(c)?'on':''}" onclick="toggle(${c})">${face(c)}</button>`).join('')}</div>
+    <button ${mine&&sel.size?'':'disabled'} onclick="play()">Play</button>
+    <button ${mine&&g.table?'':'disabled'} onclick="send([])">Pass</button>`}`;
+}
+function play(){
+  const cards=[...sel];
+  if(!rate(cards)) return alert('That is not a valid combination.');
+  send(cards);
+}
+app.innerHTML=`${fan}<h1>Pusoy Dos</h1><input id="name" placeholder="Your name" maxlength="12"><br>
+<button onclick="host()">Create room</button><br>
+<input id="room" placeholder="Room code" maxlength="5"><button onclick="join()">Join room</button>`;
+</script>
+</body>
+</html>
